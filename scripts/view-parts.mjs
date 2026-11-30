@@ -126,16 +126,30 @@ function turnHead(doc, parts, shapeD, outline) {
   const snakeJaw=parts.some(p=>p.name==="前身") && parts.some(p=>p.name==="后身");
   const foxMask=parts.some(p=>p.name==='嘴边弧线');
   const faceClip=parts.find(p=>p.name==='头遮罩')?.name ?? parts.find(p=>p.name==='头')?.name;
+  const headPart=parts.find(p=>p.name==='头');
+  let headRow=null;
+  if(headPart){
+    const ring=outline(headPart), hb=bounds(ring), xy=[...ring,ring[0]].map(([x,y])=>({x,y}));
+    headRow=(x,y)=>{
+      const [l,r]=view.shellSpan(hb,xy,y), c=(l+r)/2, R=(r-l)/2;
+      if(R<1) return x;
+      // 头轮廓外的那截（盖在腮边毛上）按边上的点转，再把超出的距离加回去：整块一起走，不被拉长
+      const over=x<l?x-l:x>r?x-r:0, s=Math.max(-1,Math.min(1,(x-over-c)/R));
+      return c+R*Math.sin(Math.max(-Math.PI/2,Math.min(Math.PI/2,Math.asin(s)+yaw)))+over;
+    };
+  }
   return parts.map(p=>{
     const ear=/耳/.test(p.name) && !/饰|耳机|遮罩/.test(p.name);
     // 两团的「右努子 / 左努子」（猫、鼠、海豹）、猪鼻、鼻孔也是口鼻，跟着吻部一起走，不然转头时会留在原地。
     const patch=p.name==='浅色脸区', mouth=!p.name.includes('面部阴影') && /嘴|鼻|人中|舌|努子/.test(p.name);
-    if(!ear && !patch && !mouth && !/眼|睫毛|虹膜|眉|面部阴影|胡须/.test(p.name)) return p;
+    // 贴在头上的花色块（花纹、条纹、斑纹、斑点……）跟头同形，但不是具体五官：按浅色脸区那条通用投影走球面，不贴吻部。
+    const marking=!ear && !patch && !mouth && p.clip && [].concat(p.clip).includes(faceClip) && /花纹|条纹|斑纹|斑点|纹路|毛色|色块/.test(p.name);
+    if(!ear && !patch && !mouth && !marking && !/眼|睫毛|虹膜|眉|面部阴影|胡须/.test(p.name)) return p;
     if(p.hidden || p.type==='noise') return p;
     const pts=outline(p);
     if(!pts.length) return p;
     const box=bounds(pts), cx=box.x+box.width/2;
-    const unit=patch?'浅色脸区':mouth?'口鼻':'眼';
+    const unit=(patch||marking)?'浅色脸区':mouth?'口鼻':'眼';
     const project=d=>{
       if(ear) return view.earPath(d,cx>=50?1:-1,p.name.includes('内'),cx,yaw,pitch);
       if(muzzle && lobes.has(p)) return lobes.get(p);
@@ -147,6 +161,8 @@ function turnHead(doc, parts, shapeD, outline) {
       });
       // 比吻部还宽一圈的（斑海豹的「嘴周浅毛」）是脸上的毛色，不贴在吻部上。
       if(muzzle && mouth && box.width<=muzzleBox.width*1.2) return d.replace(pair,(_,x,y)=>muzzle.onFront(+x,+y).map(round).join(' '));
+      // 花色块：按头的轮廓逐行转（同小鸟），头轮廓外的那截（盖在腮边毛上）按边上的点一起转，不被拉长。
+      if(marking && headRow) return d.replace(pair,(_,x,y)=>round(headRow(+x,+y))+' '+round(view.posePoint(+x,+y,0,pitch,36)[1]));
       const out=view.facePath(d,unit,p.name==='嘴边弧线'?'Ellipse 2':p.name,yaw,pitch);
       const eye=eyeCenter.get(p.name.match(/^(右|左)眼/)?.[1]);
       if(!eye || eye.k===1) return out;

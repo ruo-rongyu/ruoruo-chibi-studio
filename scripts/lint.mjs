@@ -18,6 +18,7 @@ const E = m => errors.push(m), W = m => warns.push(m);
 const FACE = /眼|眉|鼻|嘴|努子|腮红|面部阴影|舌/;
 // 要裁进头里的五官：胡须、手、耳朵、眼镜眼罩这类配件不算
 const isFacePart = nm => FACE.test(nm) && !/须|手|耳|眼镜|眼罩|墨镜/.test(nm);
+const MARKING = /花纹|条纹|斑纹|斑点|纹路|毛色|色块/;
 // 五官要和来源模板逐点一致（若若 11-22：五官最能看出画风，现场重画会走样）。
 // 只比形状：整体平移（转脸滑动）不算改，颜色可以换；故意换表情的部件写 "expr": true（B 方式 data-expr）跳过。
 // 比的是这只动物自己的模板（templates/<from>），不是五官样板「模板」：动物模板里有更新的五官。
@@ -247,6 +248,7 @@ if (file.endsWith('.json')) {
   // 一只角色 = 带 data-character 的 <g>，或者嵌套的 <svg>。
   const defs = new Map();            // id → { of, scope }
   const uses = [];                    // { name, refs: [id], scope }
+  const markUses = [];                // 面纹：{ name, refs }
   const stack = [];
   const scopeOf = () => { for (let i = stack.length - 1; i >= 0; i--) if (stack[i].scope) return stack[i].scope; return 'root'; };
   let scopeN = 0;
@@ -264,6 +266,8 @@ if (file.endsWith('.json')) {
     const part = attr('data-part');
     if (part && !inDef && isFacePart(part))
       uses.push({ name: part, refs: [...stack.flatMap(s => s.refs), ...node.refs], scope: node.scope || scopeOf() });
+    if (part && !inDef && MARKING.test(part) && !/尾/.test(part))
+      markUses.push({ name: part, refs: [...stack.flatMap(s => s.refs), ...node.refs] });
     if (!self) stack.push(node);
   }
   const headClip = id => /头|腮边毛|脸|head|face/i.test(defs.get(id)?.of + id);
@@ -279,6 +283,12 @@ if (file.endsWith('.json')) {
   const list = s => [...s].slice(0, 5).join('、') + (s.size > 5 ? '…' : '');
   if (bad.none.size) E(`五官没裁进头里（${list(bad.none)}）：给它或它所在的组加 clip-path="url(#头遮罩的 id)"，不然转脸时会飞出头外`);
   if (bad.other.size) W(`五官的遮罩看不出是不是头（${list(bad.other)}）：头遮罩的 clipPath 写 data-of="头" 或 id 里带 head`);
+  // 面纹裁进了只有头的遮罩，但这只加了腮边毛：面纹到腮边毛那里会被切掉一截（若若 11-28 白猫）
+  if (/data-part="[^"]*腮边毛/.test(text)) {
+    const short = new Set(markUses.filter(u => u.refs.some(r => /头|head/i.test(defs.get(r)?.of + r)) &&
+      !u.refs.some(r => /腮边毛/.test(defs.get(r)?.of || ''))).map(u => u.name));
+    if (short.size) W(`面纹的遮罩里没有腮边毛（${list(short)}）：有腮边毛时，面纹用「头 + 腮边毛」那个 clipPath，不然面纹在腮边毛那里会被切断`);
+  }
   if (bad.cross.size) E(`五官裁进了另一只角色的头（${list(bad.cross)}）：每只角色用自己 <g data-character> 里定义的头遮罩`);
   if (!/feGaussianBlur/.test(text)) W('没有模糊滤镜：腮红是 feGaussianBlur 的柔和色块');
   // 五官和来源模板逐点比：角色外层（<g data-character> 或嵌套 <svg>）写 data-from="小狐狸1"
@@ -343,6 +353,34 @@ if (file.endsWith('.json')) {
   // 3. 文件名不是渲染能力：叫油画棒版就得真有正式油画棒滤镜
   if (/油画棒|pastel/i.test(path.basename(file)) && !pastels.length)
     E('文件名写着油画棒版，里面却没有正式的 pastel 滤镜：从 snippets/pastel.svg 整段复制；拿不到就只交光滑版，名字写「光滑」，并告诉用户这不是油画棒成品');
+  // 4. 噪声滤镜只认三种正式写法（若若 11-28 熊和海豹那张）：自己写一层纸纹/颗粒盖上去，
+  //    用 normal、multiply 这类混合，整张会发灰。正式纸纹只有 pastel 里那一步 soft-light。
+  //    油画棒：和 snippets/pastel.svg 同一套步骤；斑点：渲染器 type noise 那种（阈值很陡的 alpha + 单色 feFlood）；
+  //    笔刷毛边：只有 feTurbulence + feDisplacementMap（可带 blur），不加颜色。
+  const kinds = s => [...s.matchAll(/<(fe\w+)\b/g)].map(m => m[1]).filter(k => !/^fe(Func[RGBA]|MergeNode)$/.test(k)).join(',');
+  const spotsOk = b => kinds(b) === 'feTurbulence,feColorMatrix,feFlood,feComposite' &&
+    +(b.match(/values="([^"]+)"/)?.[1].trim().split(/[\s,]+/)[15] ?? 0) >= 5 && /operator="in"/.test(b);
+  const brushOk = b => /^feTurbulence,feDisplacementMap(,feGaussianBlur)?$/.test(kinds(b));
+  for (const { id, body } of filters) {
+    if (!/<feTurbulence\b/.test(body)) continue;
+    const modes = [...body.matchAll(/<feBlend\b[^>]*\smode="([^"]+)"/g)].map(m => m[1]).filter(m => m !== 'soft-light');
+    if (modes.length) { E(`滤镜 ${id} 的噪声用 ${[...new Set(modes)].join('、')} 混合：纸纹只用 soft-light，别的模式会把整张画压灰。删掉它，油画棒从 snippets/pastel.svg 整段复制`); continue; }
+    if (canon && skel(body) === skel(canon)) continue;
+    if (/pastel/.test(id) || spotsOk(body) || brushOk(body)) continue;
+    E(`滤镜 ${id} 是自己写的噪声纹理（${kinds(body)}）：成品的纸纹只用 snippets/pastel.svg 那一层，不另加颗粒、纸纹；斑点用 snippets 或渲染器出的写法`);
+  }
+  // 5. 出图必须盖油画棒滤镜。光滑版只当底稿（模板）、中间文件（旁边已经有油画棒版），
+  //    或者 B 路线拿不到滤镜时交的那张——那张名字要写「光滑」，并告诉用户。
+  const base = path.basename(file), dir = path.dirname(path.resolve(file));
+  const stemName = base.replace(/\.svg$/i, '');
+  const hasPastelSibling = fs.existsSync(path.join(dir, stemName + '.油画棒.svg')) || fs.existsSync(path.join(dir, stemName + '·油画棒.svg'));
+  const isTemplate = path.resolve(file).startsWith(path.resolve(TPL) + path.sep);
+  if (/data-part="头"/.test(text) && !pastels.length && !isTemplate && !/光滑/.test(base) && !hasPastelSibling)
+    E('这张画没盖油画棒滤镜：成品要整只角色套 snippets/pastel.svg 的 pastel（A 路线用 render.mjs --pastel）。拿不到滤镜只能交光滑版时，文件名写「光滑」，并告诉用户这不是油画棒成品');
+  // 只抄了定义、没人用，等于没盖
+  const unused = pastels.filter(f => !text.includes(`url(#${f.id})`)).map(f => f.id);
+  if (pastels.length && unused.length === pastels.length)
+    E(`油画棒滤镜写了却没用上（${unused.join('、')}）：角色外层的 <g> 要写 filter="url(#pastel)"`);
 }
 
 for (const e of errors) console.log('ERROR', e);

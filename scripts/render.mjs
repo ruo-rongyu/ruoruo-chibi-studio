@@ -615,6 +615,20 @@ function expandDeco(p, doc, shapes) {
   return [p];
 }
 
+// 面纹（花纹、斑纹……）只裁进头时，加了腮边毛就会在腮边毛那里被切掉一截。
+// 有腮边毛（头图层里那几块，不是 ·脸内）时，把它们自动并进面纹的遮罩，和 drawing.md 第 2 节的脸遮罩一致。
+export const MARKING = /花纹|条纹|斑纹|斑点|纹路|毛色|色块/;
+function clipMarkingsToCheekFur(parts) {
+  const fur = parts.filter(p => /腮边毛/.test(p.name) && !p.clip && !p.hidden).map(p => p.name);
+  if (!fur.length) return parts;
+  return parts.map(p => {
+    if (!MARKING.test(p.name) || !p.clip) return p;
+    const clip = [].concat(p.clip);
+    if (!clip.some(c => c === '头' || c === '头遮罩') || fur.every(f => clip.includes(f))) return p;
+    return { ...p, clip: [...clip, ...fur.filter(f => !clip.includes(f))] };
+  });
+}
+
 export function renderChibi(doc) {
   const raw = expand({ ...doc, parts: applyFolds(doc.parts) });
   const shapes = new Map();
@@ -623,6 +637,7 @@ export function renderChibi(doc) {
   const step1 = raw.flatMap(p => (p.type === 'band' ? expandBand(p, shapes) : [p]));
   for (const p of step1) if (p.type !== 'lace' && !shapes.has(p.name)) shapes.set(p.name, p);
   let parts = step1.flatMap(p => (p.type === 'lace' ? expandLace(p, shapes) : [p])).flatMap(p => expandDeco(p, doc, shapes));
+  parts = clipMarkingsToCheekFur(parts);
   if (doc.view || doc.bodyView) parts = applyViews(doc, parts, shapeD, outlineOf);
   if (doc.pose) for (const p of parts) if (p.group && !doc.pose[p.group]) throw new Error(`group 指向 pose 里没有的组：${p.group}`);
   const byName = new Map();
